@@ -114,8 +114,8 @@ Flickable {
                     id: ly
                     x: 24; y: 24; width: parent.width - 48
                     CardTitle { icon: "game"; text: "Gaming layers"; bottomPadding: 8 }
-                    Feature { label: "Anti-Lag (VK_LAYER_MESA_anti_lag)"; on: !!page.layers.antilag
-                              note: page.layers.antilag ? "" : "not in your Mesa build" }
+                    Feature { label: "Anti-Lag"; on: !!page.layers.antilag
+                              note: ({driver: "built into the driver", layer: "Mesa layer", none: "needs Mesa 26.3"})[page.layers.antilag_source] || "" }
                     Feature { label: "Sharpening (vkBasalt)"; on: !!page.layers.vkbasalt; note: page.layers.vkbasalt ? "" : "pacman -S vkbasalt" }
                     Feature { label: "Overlay & FPS cap (MangoHud)"; on: !!page.layers.mangohud; note: page.layers.mangohud ? "" : "pacman -S mangohud" }
                     Feature { label: "FSR 1 (Proton-GE family)"; on: !!page.layers.proton_fsr; note: page.layers.proton_fsr ? "" : "install via ProtonUp-Qt" }

@@ -28,7 +28,7 @@ What the Windows Radeon software does, and what Ember uses on Linux to do the sa
 | **FSR 4 upgrade** (now on RX 6000 with the INT8 model) | FSR 4 toggle and indicator | `PROTON_FSR4_UPGRADE`, `PROTON_FSR4_INDICATOR` (Proton-GE, proton-cachyos ≥ 11.0-20260702 does it automatically) | experimental, RDNA 2/3/4: may break some games |
 | FSR 3 / FSR 3 frame generation in any game | "FSR 3 in any game" + FSR 3 frame generation (replaces DLSS/XeSS inputs) | OptiScaler via `PROTON_USE_OPTISCALER` + `PROTON_OPTISCALER_CONFIG` (proton-cachyos ≥ 11.0-20260506, GE-Proton 11) | experimental: injection can break some games or anti-cheat; games with native FSR 3 work as-is |
 | FSR Redstone (ML frame generation) | FSR frame generation toggle | `MLFG_UPGRADE` (+ `DXIL_SPIRV_CONFIG=wmma_rdna3_workaround` on RDNA 3) | experimental, custom Proton |
-| Radeon Anti-Lag / Anti-Lag 2 | Anti-Lag | Mesa `VK_LAYER_MESA_anti_lag` (implements `VK_AMD_anti_lag`) | Vulkan / DXVK / VKD3D |
+| Radeon Anti-Lag / Anti-Lag 2 | Anti-Lag | `VK_AMD_anti_lag`: built into RADV since Mesa 26.3 (switched on in the game), before that the `VK_LAYER_MESA_anti_lag` layer | Vulkan / DXVK / VKD3D |
 | Radeon Super Resolution (RSR) | Super Resolution for any game: 50–77% render scale | gamescope `-F fsr` / `nis` | Yes |
 | Virtual Super Resolution (VSR) | Render at 150% / 200% and downscale | gamescope | Yes |
 | Integer scaling | Integer scaling | gamescope `-S integer` | Yes |

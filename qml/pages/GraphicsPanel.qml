@@ -83,12 +83,13 @@ Column {
     Group { text: "LATENCY & FRAME PACING" }
     SwitchRow {
         id: antilag
-        // layers is empty until the system report has loaded; Flatpak games bring their own Mesa
-        readonly property bool missing: root.layers.antilag === false
-        width: parent.width; icon: missing ? "warning" : "timer"; enabled: !root.locked
-        title: "Anti-Lag"; badge: missing ? "not in your Mesa build" : "Mesa layer"
-        subtitle: missing ? "Has no effect right now: your distribution’s Mesa package doesn’t include the Anti-Lag layer. Flatpak games use their own Mesa and may still have it."
-                          : "Paces the CPU so frames aren’t queued ahead of the GPU - less input latency in GPU-bound Vulkan / DXVK games."
+        readonly property string source: root.layers.antilag_source || "unknown"
+        width: parent.width; icon: source === "none" ? "warning" : "timer"; enabled: !root.locked
+        switchable: source !== "driver"
+        title: "Anti-Lag"; badge: source === "driver" ? "built into your driver" : source === "none" ? "not available" : "Mesa layer"
+        subtitle: source === "driver" ? "Always available to games that support it: turn on Anti-Lag in the game’s own settings. There is nothing to switch on here."
+                  : source === "none" ? "Has no effect: your graphics driver doesn’t offer it. Mesa 26.3 and newer have it built in."
+                  : "Paces the CPU so frames aren’t queued ahead of the GPU - less input latency in GPU-bound Vulkan / DXVK games."
         checked: !!root.gfx.antilag; onToggled: (on) => root.set("antilag", on)
     }
     SwitchRow {

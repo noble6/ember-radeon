@@ -55,6 +55,16 @@ def _layer(name: str) -> bool:
     return False
 
 
+def antilag_support(vulkaninfo: str, layer: bool) -> str:
+    """Where Anti-Lag comes from: 'driver' (RADV has VK_AMD_anti_lag itself since Mesa 26.3),
+    'layer' (Mesa 25.3 to 26.2, turned on per game), 'none', or 'unknown' without vulkaninfo."""
+    if re.search(r"\bVK_AMD_anti_lag\b", vulkaninfo):
+        return "driver"
+    if layer:
+        return "layer"
+    return "none" if "VK_" in vulkaninfo else "unknown"
+
+
 def _proton_variants() -> list[str]:
     out = []
     for d in (Path.home() / ".local/share/Steam/compatibilitytools.d", Path.home() / ".steam/root/compatibilitytools.d",
@@ -66,6 +76,7 @@ def _proton_variants() -> list[str]:
 
 def collect() -> dict:
     vk = _run(["vulkaninfo", "--summary"])
+    antilag = antilag_support(_run(["vulkaninfo"], timeout=10), _layer("anti_lag"))
     gl = _run(["glxinfo", "-B"]) if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") else ""
 
     def grab(text, pat):
@@ -92,7 +103,8 @@ def collect() -> dict:
         "ppfeaturemask": f"0x{mask:08x}" if mask is not None else None,
         "overdrive_kernel": G.overdrive_enabled_in_kernel(),
         "layers": {
-            "antilag": _layer("anti_lag"),
+            "antilag": antilag in ("driver", "layer"),
+            "antilag_source": antilag,
             "vkbasalt": _layer("vkbasalt"),
             "mangohud": _layer("mangohud") or bool(shutil.which("mangohud")),
             "gamescope": bool(shutil.which("gamescope")),

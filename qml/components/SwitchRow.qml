@@ -7,6 +7,7 @@ Item {
     property string icon: ""
     property bool checked: false
     property string badge: ""
+    property bool switchable: true      // false: the row only informs, there is nothing to switch
     signal toggled(bool on)
     implicitHeight: Math.max(56, col.implicitHeight + 16)
     opacity: enabled ? 1 : 0.4
@@ -36,6 +37,6 @@ Item {
         Label { visible: root.subtitle !== ""; text: root.subtitle; role: "bodyS"; color: Theme.inkVariant
                 width: parent.width; wrapMode: Text.WordWrap; lineHeightMode: Text.ProportionalHeight; lineHeight: 1.1 }
     }
-    M3Switch { id: sw; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+    M3Switch { id: sw; visible: root.switchable; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                checked: root.checked; onToggled: (on) => root.toggled(on) }
 }
