@@ -264,13 +264,14 @@ def parse_fan_ctrl(text: str | None) -> dict | None:
 def decode_gpu_metrics(blob: bytes | None) -> dict:
     """Decode the parts of gpu_metrics that hwmon doesn't expose.
 
-    Only formats 1.x (discrete dGPUs) are decoded; 0xFFFF means "not reported".
-    Offsets follow kgd_pp_interface.h (gpu_metrics_v1_0 .. v1_3 share a prefix).
+    Only formats 1.0 to 1.3 (discrete GPUs) are decoded; 0xFFFF means "not reported".
+    Offsets follow kgd_pp_interface.h. 1.1 to 1.3 share a prefix; 1.0 (Radeon VII) has its
+    timestamp in front of the temperatures; 1.4 and up are datacenter parts laid out differently.
     """
     if not blob or len(blob) < 4:
         return {}
     size, fmt, content = struct.unpack_from("<HBB", blob, 0)
-    if fmt != 1 or len(blob) < 78:
+    if fmt != 1 or content > 3 or len(blob) < 78:
         return {"format": f"{fmt}.{content}"}
 
     def u16(off):
@@ -278,22 +279,27 @@ def decode_gpu_metrics(blob: bytes | None) -> dict:
         return None if v == 0xFFFF else v
 
     out = {"format": f"{fmt}.{content}"}
+    first = 16 if content == 0 else 4      # temperatures, activity and power follow each other
     names = ["temp_edge", "temp_hotspot", "temp_mem", "temp_vrgfx", "temp_vrsoc", "temp_vrmem"]
     for i, n in enumerate(names):
-        out[n] = u16(4 + 2 * i)
-    out["gfx_activity"] = u16(16)
-    out["umc_activity"] = u16(18)
-    out["mm_activity"] = u16(20)
-    out["socket_power"] = u16(22)
+        out[n] = u16(first + 2 * i)
+    out["gfx_activity"] = u16(first + 12)
+    out["umc_activity"] = u16(first + 14)
+    out["mm_activity"] = u16(first + 16)
+    out["socket_power"] = u16(first + 18)
     out["avg_gfxclk"] = u16(40)
     out["avg_socclk"] = u16(42)
     out["avg_uclk"] = u16(44)
     out["cur_gfxclk"] = u16(54)
     out["cur_uclk"] = u16(58)
-    out["throttle_status"] = struct.unpack_from("<I", blob, 68)[0]
     out["fan_rpm"] = u16(72)
-    out["pcie_width"] = u16(74)
-    out["pcie_speed"] = u16(76)
+    if content > 0:                        # 1.0 packs these two into single bytes
+        out["pcie_width"] = u16(74)
+        out["pcie_speed"] = u16(76)
+    # The 32-bit throttle field at offset 68 numbers its bits differently on every chip, so
+    # only the chip-independent field that 1.3 added is used.
+    status = struct.unpack_from("<Q", blob, 112)[0] if content == 3 and len(blob) >= 120 else None
+    out["throttle_status"] = None if status == 0xFFFFFFFFFFFFFFFF else status
     if content >= 3 and len(blob) >= 110:
         out["voltage_soc"] = u16(104)
         out["voltage_gfx"] = u16(106)
@@ -306,14 +312,17 @@ def decode_gpu_metrics(blob: bytes | None) -> dict:
     return out
 
 
-# Navi1x/2x throttler bits (smu11_driver_if_sienna_cichlid.h THROTTLER_*_BIT).
+# indep_throttle_status bits (SMU_THROTTLER_*_BIT in amdgpu_smu.h): the same on every chip.
 THROTTLE_BITS = {
-    0: "Edge temp", 1: "Hotspot temp", 2: "Hotspot temp (G)", 3: "Hotspot temp (M)",
-    4: "Memory temp", 5: "VR GFX temp", 6: "VR Mem temp", 7: "VR Mem temp",
-    8: "VR SOC temp", 9: "Liquid temp", 10: "Liquid temp", 11: "Plx temp",
-    12: "Thermal (TEDC)", 13: "Current (TDC GFX)", 14: "Current (TDC SOC)",
-    15: "Power (PPT0)", 16: "Power (PPT1)", 17: "Power (PPT2)", 18: "Power (PPT3)",
-    19: "Fit", 20: "PPM", 21: "APCC",
+    **dict.fromkeys(range(0, 8), "Power limit"),
+    16: "Current limit (GPU)", 17: "Current limit (SoC)", 18: "Current limit (memory)",
+    19: "Current limit (VDD)", 20: "Current limit (CVIP)", 21: "Peak current (CPU)", 22: "Peak current (GPU)",
+    23: "Peak current (APCC)",
+    32: "GPU temperature", 33: "Core temperature", 34: "Memory temperature", 35: "Edge temperature",
+    36: "Hotspot temperature", 37: "SoC temperature", 38: "VRM temperature (GPU)", 39: "VRM temperature (SoC)",
+    40: "VRM temperature (memory)", 41: "VRM temperature (memory)", 42: "Liquid temperature",
+    43: "Liquid temperature", 44: "VRM overheating", 45: "VRM overheating", 46: "CPU overheating signal",
+    47: "GPU overheating signal", 56: "Package power (PPM)", 57: "Reliability limit (FIT)",
 }
 
 
@@ -588,6 +597,11 @@ class Gpu:
             "vis_vram": vis,
         }
         return self.info
+
+    def card_id(self) -> str | None:
+        """Tells this card model from another one put into the same slot (None if unreadable)."""
+        ids = [read(self.dev / f) for f in ("device", "revision", "subsystem_vendor", "subsystem_device")]
+        return ":".join(i or "?" for i in ids) if ids[0] else None
 
     # ---- capabilities
     @property

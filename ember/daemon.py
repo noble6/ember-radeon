@@ -56,6 +56,22 @@ def write(path: Path, value: str) -> None:
         raise ApplyError(f"{path.name} <- {value!r}: {e.strerror or e}") from None
 
 
+def write_durable(path: Path, text: str) -> None:
+    """Replace a file so that it survives a hard hang or a power cut right after this returns."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)     # the rename itself
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 # ---------------------------------------------------------------- per-GPU controller
 
 class Controller:
@@ -64,6 +80,8 @@ class Controller:
     def __init__(self, gpu: G.Gpu):
         self.gpu = gpu
         self.applied: dict | None = None      # validated settings currently on the hardware
+        self._od_failed = False                # the clocks in `applied` did not make it to the card
+        self._readback: dict = {}              # what the driver reported right after applying
         self.fan_owned = False                 # we switched pwm1_enable to manual
         self._last_pwm_pct: float | None = None
         self._last_temp: float | None = None
@@ -107,7 +125,10 @@ class Controller:
         try:
             write(path, str(idx))
         except ApplyError:
-            # Some SMU generations only accept a profile switch in manual mode.
+            if G.parse_power_profiles(G.read(path))[1] == idx:
+                return                    # already active: no reason to give up automatic clocks
+            # Polaris and Vega only accept a profile switch in manual mode, and drop the
+            # profile again on the way back to automatic.
             self._perf_level("manual")
             write(path, str(idx))
 
@@ -125,16 +146,15 @@ class Controller:
         if G.read_int(h / "power1_cap") != uw:
             write(h / "power1_cap", str(uw))
 
-    def _od(self, od: dict | None, previous: dict | None) -> None:
+    def _od(self, od: dict | None) -> None:
         path = self.gpu.od_path
         if not path.exists():
             if od:
                 raise ApplyError("overdrive is not available on this GPU/kernel")
             return
-        if od == previous and od is not None:
-            return
-        if od is None and previous is None and self.applied is not None:
-            return   # no overdrive before, none now: leave the table alone
+        if self.applied is not None and not self._od_failed and od == self.applied["od"]:
+            return   # nothing changes: leave the table alone
+        self._od_failed = True            # until the commit below went through
         table = G.parse_od(G.read(path))
         if table["family"] == "states":
             # Polaris/Vega10 only accept table edits in manual mode; the perf-level
@@ -145,10 +165,14 @@ class Controller:
             for cmd in G.od_commands(table, od, self.od_stock):
                 write(path, cmd)
         write(path, "c")
+        self._od_failed = False
 
-    def _fan_fw(self, fw: dict) -> None:
+    def _fan_fw(self, fw: dict | None, previous: dict | None) -> None:
         """RDNA3+ firmware fan options (zero RPM, target temperature, acoustic limits)."""
         base = self.gpu.dev / "gpu_od" / "fan_ctrl"
+        for key in previous or {}:
+            if key not in (fw or {}):         # set by the last profile, not part of this one
+                write(base / G.FAN_CTRL[key][0], "r")
         for key, val in (fw or {}).items():
             fname = G.FAN_CTRL[key][0]
             write(base / fname, str(int(val)))
@@ -212,12 +236,12 @@ class Controller:
         prev = self.applied or {}
         errors = []
         steps = [
-            ("clocks", lambda: self._od(clean["od"], prev.get("od") if prev else None)),
+            ("clocks", lambda: self._od(clean["od"])),
             ("perf level", lambda: self._perf_level(clean["perf_level"])),
             ("power profile", lambda: self._power_profile(
                 clean["power_profile"] if clean["power_profile"] is not None else self._default_profile())),
             ("power limit", lambda: self._power_cap(clean["power_cap_w"])),
-            ("fan options", lambda: self._fan_fw(clean["fan"].get("fw"))),
+            ("fan options", lambda: self._fan_fw(clean["fan"].get("fw"), (prev.get("fan") or {}).get("fw"))),
             ("fan", lambda: self._fan(clean["fan"])),
         ]
         for name, fn in steps:
@@ -227,23 +251,31 @@ class Controller:
                 errors.append(f"{name}: {e}")
                 log.warning("%s: %s failed: %s", self.key, name, e)
         self.applied = clean
+        self._readback = self._read_back()
         if errors:
             raise ApplyError("; ".join(errors))
         return clean
 
+    def _read_back(self) -> dict:
+        """The settings we manage, as the driver reports them."""
+        a, h = self.applied or {}, self.gpu.hwmon
+        out = {"perf_level": G.read(self.gpu.dev / "power_dpm_force_performance_level")}
+        if a.get("power_cap_w") is not None and h is not None:
+            out["power_cap"] = G.read(h / "power1_cap")
+        if a.get("od"):
+            out["od"] = G.read(self.gpu.od_path)
+        return out
+
     def drifted(self) -> bool:
-        """True if the hardware no longer matches what we applied (e.g. after resume)."""
-        a = self.applied
-        if not a or self.gpu.asleep():
+        """True if the driver dropped what we applied (e.g. on resume).
+
+        Compared with what it reported right after applying, not with what we asked for: a
+        value the driver rounds or refuses is no drift, and re-applying it would never end.
+        """
+        if not self.applied or self.gpu.asleep():
             return False
-        if G.read(self.gpu.dev / "power_dpm_force_performance_level") != a["perf_level"]:
-            return True
-        h = self.gpu.hwmon
-        if a["power_cap_w"] is not None and h is not None:
-            cur = G.read_int(h / "power1_cap")
-            if cur is not None and abs(cur - a["power_cap_w"] * 1e6) > 1e6:
-                return True
-        return False
+        now = self._read_back()
+        return any(v is not None and now.get(k) is not None and now[k] != v for k, v in self._readback.items())
 
     def _default_profile(self) -> int:
         for p in self.state().get("power_profiles") or []:
@@ -415,17 +447,36 @@ class Daemon:
         self.state = self._load()
         self.runtime: dict[str, dict] = {k: {"applied": None, "reason": None, "game": None, "error": None}
                                          for k in self.ctl}
-        self.boot_skipped = False
         self._last_scan = self._last_drift = 0.0
         self.stop = threading.Event()
         self.conf = self._load_conf()
         for k, c in self.ctl.items():
+            self._check_card(k)
             g = self._gpu_state(k)  # seed presets
             if c.gpu.od_path.exists():
                 if not g.get("od_stock"):
                     # First time we see this GPU nothing has been applied yet: this is the factory table.
                     g["od_stock"] = G.parse_od(G.read(c.gpu.od_path))
                 c.od_stock = g["od_stock"]
+
+    def _check_card(self, key: str) -> None:
+        """Settings belong to a card, not to a slot. If another model was installed, put the
+        old card's settings (and its stock voltages, which cap ours) aside until it returns."""
+        card, gpus = self.ctl[key].gpu.card_id(), self.state["gpus"]
+        old = gpus.get(key, {}).get("card_id")
+        if card is None:
+            return
+        if old and old != card:
+            shelf = self.state.setdefault("other_cards", {})
+            shelf[f"{key} {old}"] = gpus.pop(key)
+            gpus[key] = shelf.pop(f"{key} {card}", {})
+            log.warning("%s: a different card is installed; starting with its own settings", key)
+        gpus.setdefault(key, {})["card_id"] = card
+
+    @property
+    def boot_skipped(self) -> bool:
+        """True while a profile runs without its clocks because the last boot hung with them."""
+        return any(self._gpu_state(k).get("od_hold") for k in self.ctl)
 
     # -- persistence
     def _load(self) -> dict:
@@ -438,10 +489,7 @@ class Daemon:
         return {"version": 1, "gpus": {}}
 
     def _save(self) -> None:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = STATE_DIR / "state.json.tmp"
-        tmp.write_text(json.dumps(self.state, indent=1))
-        os.replace(tmp, STATE_DIR / "state.json")
+        write_durable(STATE_DIR / "state.json", json.dumps(self.state, indent=1))
 
     def _load_conf(self) -> dict:
         conf = {"groups": ["wheel"], "users": []}
@@ -493,7 +541,7 @@ class Daemon:
                 return r["profile"], "game", r.get("label") or r.get("match")
         return g["active"], "manual", None
 
-    def reconcile(self, key: str, force: bool = False, skip_od: bool = False) -> None:
+    def reconcile(self, key: str, force: bool = False) -> None:
         with self.lock:
             name, reason, game = self.effective(key)
             rt = self.runtime[key]
@@ -507,7 +555,7 @@ class Daemon:
                         ctl.restore_stock()
                 else:
                     settings = copy.deepcopy(g["profiles"][name])
-                    if skip_od:
+                    if g.get("od_hold") == name:
                         settings["od"] = None
                     ctl.apply(settings)
                 rt["error"] = None
@@ -543,7 +591,10 @@ class Daemon:
                     raise ValueError(f"at most {MAX_PROFILES} profiles")
                 clean = T.validate(req.get("settings"), self.ctl[key].state())
                 g["profiles"][name] = clean
+                self._release_od(g, name)
                 if req.get("activate"):
+                    if name == T.TRIAL_PROFILE and g["active"] != name:
+                        g["before_trial"] = g["active"]
                     g["active"] = name
                 self._save()
                 if self.effective(key)[0] == name:
@@ -553,6 +604,7 @@ class Daemon:
                 if not isinstance(name, str):
                     raise ValueError("profile name must be text")
                 g["profiles"].pop(name, None)
+                self._release_od(g, name)
                 if g["active"] == name:
                     g["active"] = None
                 g["rules"] = [r for r in g["rules"] if r.get("profile") != name]
@@ -562,6 +614,7 @@ class Daemon:
                 name = req.get("name")
                 if name is not None and (not isinstance(name, str) or name not in g["profiles"]):
                     raise ValueError(f"no profile {name!r}")
+                self._release_od(g, name)
                 g["active"] = name
                 self._save()
                 self.reconcile(key, force=True)
@@ -602,6 +655,7 @@ class Daemon:
                 g["apply_on_boot"] = bool(req.get("apply_on_boot"))
                 self._save()
             elif cmd == "reset":
+                self._release_od(g, g["active"])
                 g["active"] = None
                 self.runtime[key]["game_rule"] = None
                 self._save()
@@ -614,11 +668,26 @@ class Daemon:
                 raise ValueError(f"unknown command {cmd!r}")
             return {"runtime": self.runtime[key], "gpu_state": g}
 
+    @staticmethod
+    def _release_od(g: dict, name: str | None) -> None:
+        """The user picked this profile again after a hang: its clocks are allowed back."""
+        if g.get("od_hold") == name:
+            g.pop("od_hold", None)
+
     # -- lifecycle
+    def _drop_trial(self, g: dict) -> None:
+        """The machine went down during an undervolt search: go back to the profile before it."""
+        if g["active"] == T.TRIAL_PROFILE:
+            prev = g.get("before_trial")
+            g["active"] = prev if prev in g["profiles"] else None
+        g["profiles"].pop(T.TRIAL_PROFILE, None)
+        g.pop("before_trial", None)
+
     def boot(self) -> None:
         bid = boot_id()
         restarted = bid is not None and self.state.get("boot_id") == bid
         self.state["boot_id"] = bid
+        marker = STATE_DIR / "applying"
         if restarted:
             # Same boot: the service was restarted (an update, a crash). Put the active
             # profile back instead of silently dropping to stock.
@@ -627,34 +696,42 @@ class Daemon:
                 if self._gpu_state(key)["active"] is not None:
                     self.reconcile(key, force=True)
             self._save()
+            if marker.exists():
+                self._trust_after_grace(marker)     # the timer went away with the old process
             return
-        marker = STATE_DIR / "applying"
         crashed = marker.exists()
         if crashed:
-            self.boot_skipped = True
             log.warning("previous boot did not survive applying clocks; skipping overclock this time")
         any_od = False
         for key in self.ctl:
             g = self._gpu_state(key)
+            self._drop_trial(g)
+            g.pop("od_hold", None)
             if not g["apply_on_boot"] or g["active"] is None:
                 continue
             if g["profiles"].get(g["active"], {}).get("od"):
                 any_od = True
+                if crashed:
+                    g["od_hold"] = g["active"]      # kept until the user picks the profile again
         if any_od and not crashed:
-            STATE_DIR.mkdir(parents=True, exist_ok=True)
-            marker.write_text(str(time.time()))
+            # A hang can follow within milliseconds, so this has to be on disk first.
+            write_durable(marker, str(time.time()))
         if any_od or crashed:
-            t = threading.Timer(BOOT_GRACE_S, lambda: marker.unlink(missing_ok=True))
-            t.daemon = True     # never hold up a shutdown
-            t.start()
+            self._trust_after_grace(marker)
         for key in self.ctl:
             g = self._gpu_state(key)
             if not g["apply_on_boot"]:
                 # Don't touch the hardware, but remember that nothing is applied.
                 self.state["gpus"][key]["active"] = None
                 continue
-            self.reconcile(key, force=True, skip_od=crashed)
+            self.reconcile(key, force=True)
         self._save()
+
+    @staticmethod
+    def _trust_after_grace(marker: Path) -> None:
+        t = threading.Timer(BOOT_GRACE_S, lambda: marker.unlink(missing_ok=True))
+        t.daemon = True     # never hold up a shutdown
+        t.start()
 
     def loop(self) -> None:
         failures = 0
@@ -696,7 +773,7 @@ class Daemon:
             self._last_scan = now
             with self.lock:
                 rules = {k: list(self._gpu_state(k)["rules"]) for k in self.ctl}
-            if any(rules.values()):
+            if any(rules.values()) or any(rt.get("game_rule") for rt in self.runtime.values()):
                 appids, exes = running_games()
                 for key in self.ctl:
                     rule = match_rule(rules[key], appids, exes)

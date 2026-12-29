@@ -973,7 +973,7 @@ class Backend(QObject):
                   f"Saved “{name}”" + (" and applied" if activate else ""))
 
     # ---------------------------------------------------------------- automatic undervolt
-    TUNE_TEMP = "Auto-tune (testing)"
+    TUNE_TEMP = T.TRIAL_PROFILE
     TUNE_RESULT = "Auto undervolt"
 
     @Property("QVariant", notify=autotuneChanged)

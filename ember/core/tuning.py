@@ -25,6 +25,10 @@ PERF_LEVELS = ("auto", "low", "high", "manual")
 FAN_MODES = ("auto", "fixed", "curve")
 FAN_SENSORS = ("junction", "edge", "mem")
 
+# The undervolt search activates this profile while it looks for the voltage at which the
+# card fails. The service never carries it over a reboot.
+TRIAL_PROFILE = "Auto-tune (testing)"
+
 DEFAULT_CURVE = [[40, 0], [55, 30], [65, 42], [75, 60], [85, 85], [95, 100]]
 
 DEFAULTS = {

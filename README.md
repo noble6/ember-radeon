@@ -103,21 +103,23 @@ Games outside Steam (Flatpaks like Sober, Lutris, Heroic, Bottles, native games)
 - **Service restarts:** an update or a crash restarts the service without dropping your active profile.
 - **Local users:** anyone may read the state, only authorized users may change it. Requests are size-limited, idle connections time out, and connections are capped per user.
 - **Laptops:** a discrete GPU that is powered down is left asleep; Ember does not poll it awake.
-- **Boot guard:** if a boot with custom clocks doesn't survive 90 seconds, the next boot skips them.
+- **Boot guard:** if a boot with custom clocks doesn't survive 90 seconds, the next boot skips them, and they stay off until you apply that profile again. The guard is flushed to disk before the clocks are touched, so it also works when the machine hangs at once. A voltage that the undervolt search was testing is never carried over a reboot.
 - **Resume:** if the driver resets your settings after suspend, Ember re-applies them.
+- **Swapped cards:** settings and stock voltages belong to a card model, not to a slot. A different card starts fresh; the old one's profiles come back with it.
 - **Steam config:** Ember edits only one value in `localconfig.vdf`, keeps the three newest backups, checks that nothing else in the parsed file changed, and refuses to write while Steam is running.
 
 ## How it compares
 
 | | Ember | LACT | CoreCtrl | Adrenalin (Windows) |
 |---|---|---|---|---|
-| Clocks, power, fans, undervolt | Yes | | Yes | |
-| Per-game automatic profiles | Yes | | Yes | |
-| FSR 4 / Anti-Lag / sharpening / RSR per game | Yes | - |, | Yes |
-| FreeSync, HDR, color depth controls | (KDE) | - |, | Yes |
-| Per-app GPU usage, CSV logging | Yes | - |, | Yes |
-| Shader cache reset | Yes | - |, | Yes |
-| NVIDIA / Intel | - | Yes | - |, |
+| Clocks, power, fans, undervolt | Yes | Yes | Yes | Yes |
+| Per-game automatic profiles | Yes | Yes | Yes | Yes |
+| FSR 4 / Anti-Lag / sharpening / RSR per game | Yes | - | - | Yes |
+| FreeSync, HDR, color depth controls | Yes (KDE) | - | - | Yes |
+| CSV logging | Yes | Yes | - | Yes |
+| Per-app GPU usage | Yes | - | - | Yes |
+| Shader cache reset | Yes | - | - | Yes |
+| NVIDIA / Intel | - | Yes | - | - |
 
 LACT and CoreCtrl are excellent, and Ember learned from both. Ember's focus is the complete, game-oriented Radeon experience.
 
