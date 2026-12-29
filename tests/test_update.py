@@ -8,7 +8,9 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.request
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ember.core import update as U  # noqa: E402
@@ -157,6 +159,34 @@ class UpdateTests(unittest.TestCase):
             U._get = orig
         self.assertEqual([c[0] for c in calls], ["https://api/1", "https://web/1"])
         self.assertEqual(calls[0][1], "application/octet-stream")
+
+    def test_a_stalled_mirror_gives_way_to_the_next_one(self):
+        # The first address accepts the connection and then sends nothing. The updater must
+        # move on after one short wait instead of retrying the same address for minutes.
+        calls, naps = [], []
+
+        def urlopen(req, timeout=None):
+            calls.append((req.full_url, timeout))
+            if "api" in req.full_url:
+                raise TimeoutError("timed out")
+            return io.BytesIO(b"ok")
+        with mock.patch.object(urllib.request, "urlopen", urlopen), mock.patch.object(U.time, "sleep", naps.append):
+            self.assertEqual(U.download(["https://api/1", "https://web/1"]), b"ok")
+        self.assertEqual([u for u, _t in calls], ["https://api/1", "https://web/1"])
+        self.assertLessEqual(max(t for _u, t in calls), 20)
+        self.assertEqual(naps, [])
+
+    def test_a_download_is_retried_when_every_mirror_fails_at_first(self):
+        calls = []
+
+        def urlopen(req, timeout=None):
+            calls.append(req.full_url)
+            if len(calls) < 4:
+                raise OSError("network is down")
+            return io.BytesIO(b"ok")
+        with mock.patch.object(urllib.request, "urlopen", urlopen), mock.patch.object(U.time, "sleep", lambda s: None):
+            self.assertEqual(U.download(["https://api/1", "https://web/1"]), b"ok")
+        self.assertEqual(calls, ["https://api/1", "https://web/1"] * 2)
 
     def test_oversized_download_is_refused(self):
         import urllib.request

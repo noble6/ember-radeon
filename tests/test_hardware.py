@@ -69,5 +69,29 @@ class PcieLink(unittest.TestCase):
         self.assertEqual(g.pcie_link(), "8.0 GT/s PCIe x16")
 
 
+class CuSwitches(unittest.TestCase):
+    """tools/cu-switches.py: which register switches a pair of compute units (a WGP) off."""
+
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("cu_switches", ROOT / "tools/cu-switches.py")
+        self.tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.tool)
+
+    def test_each_pair_is_traced_to_its_register(self):
+        units = [False, False, True, True, False, False, True, True]
+        self.assertEqual(self.tool.explain(0b0001 << 16, 0b0100 << 16, units), ["chip", "on", "firmware", "on"])
+        self.assertEqual(self.tool.explain(0b0101 << 16, 0b0100 << 16, units), ["chip", "on", "both", "on"])
+
+    def test_an_answer_that_contradicts_the_driver_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.tool.explain(0, 0, [False, False] + [True] * 6)
+        with self.assertRaises(ValueError):                  # what a sleeping or blocked GPU returns
+            self.tool.explain(0xFFFFFFFF, 0xFFFFFFFF, [True] * 8)
+
+    def test_register_address_selects_one_shader_array(self):
+        self.assertEqual(self.tool.position(0x226F, 1, 1), 1 << 62 | 0x3FF << 44 | 1 << 34 | 1 << 24 | 0x226F * 4)
+
+
 if __name__ == "__main__":
     unittest.main()

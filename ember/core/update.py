@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -37,12 +38,18 @@ SETTINGS = STATE_DIR / "update.json"           # {"auto": bool}, written by embe
 STATUS = STATE_DIR / "update-status.json"      # written by the updater, read by the app
 SKIP = STATE_DIR / "update-skip.json"          # {"version": v}: a release that was rolled back; not retried
 RETRY_DELAY = 5.0                              # seconds; grows with each retry
+STALL_TIMEOUT = 20.0                           # seconds without any data before a connection is given up
+ROUNDS = 4                                     # how often each address is tried
 INTERVALS = {"daily": 1, "weekly": 7, "monthly": 30}   # how often to look for a release (days)
 MAX_DOWNLOAD = 64 * 1024 * 1024                # a release is about 1 MB; refuse anything absurd
 
 
 class UpdateError(RuntimeError):
     pass
+
+
+class NotAvailable(UpdateError):
+    """The server answered and refused: asking again won't help."""
 
 
 def parse_version(v: str) -> tuple:
@@ -77,26 +84,23 @@ def install_kind(running_from: Path) -> str:
     return "source"
 
 
-def _get(url: str, timeout: float = 20.0, accept: str = "application/vnd.github+json") -> bytes:
+def _get(url: str, timeout: float = STALL_TIMEOUT, accept: str = "application/vnd.github+json") -> bytes:
+    """One attempt at one address."""
     if not url.startswith("https://"):
-        raise UpdateError("refusing a non-HTTPS URL")
+        raise NotAvailable("refusing a non-HTTPS URL")
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
-    last = None
-    for attempt in range(4):
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:   # verifies TLS certificates
-                data = r.read(MAX_DOWNLOAD + 1)
-            if len(data) > MAX_DOWNLOAD:
-                raise UpdateError("download is larger than any Ember release should be")
-            return data
-        except urllib.error.HTTPError as e:
-            last = e
-            if e.code < 500 and e.code != 429:   # 4xx won't fix itself; 5xx and rate limits might
-                break
-        except OSError as e:
-            last = e
-        time.sleep(RETRY_DELAY * (attempt + 1))
-    raise UpdateError(f"download failed: {last}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:   # verifies TLS certificates
+            data = r.read(MAX_DOWNLOAD + 1)
+    except urllib.error.HTTPError as e:
+        # 4xx won't fix itself; 5xx and rate limits might
+        kind = UpdateError if e.code >= 500 or e.code == 429 else NotAvailable
+        raise kind(f"download failed: {e}") from None
+    except (OSError, http.client.HTTPException) as e:
+        raise UpdateError(f"download failed: {e}") from None
+    if len(data) > MAX_DOWNLOAD:
+        raise NotAvailable("download is larger than any Ember release should be")
+    return data
 
 
 def parse_release(data: dict) -> dict:
@@ -122,22 +126,30 @@ def parse_release(data: dict) -> dict:
     }
 
 
-def download(urls, timeout: float = 120.0) -> bytes:
-    """Fetch a release asset, trying each mirror URL in turn."""
-    if isinstance(urls, str):
-        urls = [urls]
+def download(urls, timeout: float = STALL_TIMEOUT, accept: str = "application/octet-stream") -> bytes:
+    """Fetch a file. Every address gets one try before any is tried again, so that one
+    stalled server costs a single timeout while another one works."""
+    left = [urls] if isinstance(urls, str) else list(urls or [])
     last = None
-    for u in urls or []:
-        try:
-            return _get(u, timeout=timeout, accept="application/octet-stream")
-        except UpdateError as e:
-            last = e
+    for attempt in range(ROUNDS):
+        if attempt:
+            time.sleep(RETRY_DELAY * attempt)
+        for u in list(left):
+            try:
+                return _get(u, timeout=timeout, accept=accept)
+            except NotAvailable as e:
+                left.remove(u)
+                last = e
+            except UpdateError as e:
+                last = e
+        if not left:
+            break
     raise last or UpdateError("no download URL")
 
 
 def latest_release() -> dict:
     try:
-        data = json.loads(_get(API_LATEST, timeout=15))
+        data = json.loads(download(API_LATEST, timeout=15, accept="application/vnd.github+json"))
     except ValueError:
         raise UpdateError("bad reply from GitHub") from None
     return parse_release(data)

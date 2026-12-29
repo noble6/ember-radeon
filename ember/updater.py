@@ -141,10 +141,10 @@ def run(auto: bool, dry_run: bool) -> int:
     CACHE.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="update-", dir=CACHE))
     try:
-        blob = U.download(rel["tarball"], timeout=120)
-        U.verify(blob, U.download(rel["checksum"], timeout=30).decode(errors="replace"),
+        blob = U.download(rel["tarball"])
+        U.verify(blob, U.download(rel["checksum"]).decode(errors="replace"),
                  f"ember-radeon-{rel['version']}.tar.gz")
-        U.verify_signature(blob, U.download(rel["signature"], timeout=30))   # nothing is unpacked before this
+        U.verify_signature(blob, U.download(rel["signature"]))   # nothing is unpacked before this
         archive = work / "release.tar.gz"
         archive.write_bytes(blob)
         root = U.safe_extract(archive, work / "src")
