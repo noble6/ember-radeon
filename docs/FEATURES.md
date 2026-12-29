@@ -82,6 +82,7 @@ What the Windows Radeon software does, and what Ember uses on Linux to do the sa
 | Adrenalin | Ember on Linux | Built on | Status |
 |---|---|---|---|
 | System info / issue report | System page + Copy report | sysfs, pci.ids, libdrm `amdgpu.ids`, vulkaninfo, glxinfo | Yes |
+| - | Compute unit map: which units of the chip this model has switched on | amdgpu `AMDGPU_INFO_DEV_INFO` query (read-only) | Yes |
 | Smart Access Memory indicator | ReBAR status | `mem_info_vis_vram_total == mem_info_vram_total` | Yes |
 | Reset shader cache | Mesa cache + per-game Steam pre-caches | `~/.cache/mesa_shader_cache*`, `steamapps/shadercache` | Yes |
 | Performance logging | Record to CSV | sysfs + `gpu_metrics` | Yes |

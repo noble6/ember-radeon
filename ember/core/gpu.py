@@ -5,6 +5,8 @@ Pure stdlib so the root daemon can import it without Qt. Every path goes through
 """
 from __future__ import annotations
 
+import ctypes
+import fcntl
 import os
 import re
 import struct
@@ -336,6 +338,46 @@ def throttle_reasons(status: int | None) -> list[str]:
     return seen
 
 
+# ---------------------------------------------------------------- compute units
+
+_IOCTL_AMDGPU_INFO = 1 << 30 | 32 << 16 | ord("d") << 8 | 0x45     # _IOW('d', 0x40 + DRM_AMDGPU_INFO, 32 bytes)
+_INFO_DEV_INFO = 0x16
+
+
+def query_dev_info(node: Path) -> bytes:
+    """struct drm_amdgpu_info_device from a render node. A read-only query open to every user."""
+    buf = ctypes.create_string_buffer(1024)
+    req = struct.pack("<QII16x", ctypes.addressof(buf), len(buf), _INFO_DEV_INFO)
+    fd = os.open(node, os.O_RDWR | os.O_CLOEXEC)
+    try:
+        fcntl.ioctl(fd, _IOCTL_AMDGPU_INFO, req)
+    finally:
+        os.close(fd)
+    return buf.raw
+
+
+def parse_compute_units(blob: bytes) -> dict | None:
+    """Which compute units the driver may use, per shader array:
+    {active, total, arrays: [{engine, array, units: [bool, ...]}]}
+
+    Smaller models of a chip have some units switched off; those are the False entries.
+    """
+    if len(blob) < 252:
+        return None
+    engines, per_engine = struct.unpack_from("<II", blob, 20)
+    per_array = struct.unpack_from("<I", blob, 248)[0]
+    if not (1 <= engines <= 8 and 1 <= per_engine <= 2 and 1 <= per_array <= 16):
+        return None
+    out = []
+    for e in range(engines):
+        for a in range(per_engine):
+            # cu_bitmap is [4][4]; engines 4 to 7 live in the columns past the second array
+            bits = struct.unpack_from("<I", blob, 56 + 16 * (e % 4) + 4 * (a + 2 * (e // 4)))[0]
+            out.append({"engine": e, "array": a, "units": [bool(bits >> i & 1) for i in range(per_array)]})
+    active = sum(sum(x["units"]) for x in out)
+    return {"active": active, "total": len(out) * per_array, "arrays": out} if active else None
+
+
 # ---------------------------------------------------------------- name lookup
 
 def marketing_name(device_id: str, revision: str) -> str | None:
@@ -588,7 +630,7 @@ class Gpu:
             "vram_total": read_int(d / "mem_info_vram_total", 0),
             "vram_vendor": (read(d / "mem_info_vram_vendor") or "").capitalize() or None,
             "gtt_total": read_int(d / "mem_info_gtt_total", 0),
-            "pcie_max": f"{read(d / 'max_link_speed', '?')} x{read(d / 'max_link_width', '?')}",
+            "pcie_max": self.pcie_link("max"),
             "unique_id": read(d / "unique_id"),
             "arch": arch, "arch_key": arch_key(arch),
             "apu": name.endswith("Graphics") or (vram and vram <= 4 * 2**30 and not (self.hwmon and (self.hwmon / "fan1_input").exists())),
@@ -602,6 +644,27 @@ class Gpu:
         """Tells this card model from another one put into the same slot (None if unreadable)."""
         ids = [read(self.dev / f) for f in ("device", "revision", "subsystem_vendor", "subsystem_device")]
         return ":".join(i or "?" for i in ids) if ids[0] else None
+
+    def pcie_link(self, which: str = "current") -> str:
+        """Link between the card and the motherboard ("current" or "max").
+
+        Navi cards carry their own PCIe switch, and the GPU's own entry describes the link
+        behind it, which always runs at full speed. The slot is on the outermost AMD bridge.
+        """
+        d = Path(os.path.realpath(self.dev))
+        while read(d.parent / "vendor") == AMD_VENDOR and (read(d.parent / "class") or "").startswith("0x0604"):
+            d = d.parent
+        return f"{read(d / f'{which}_link_speed', '?')} x{read(d / f'{which}_link_width', '?')}"
+
+    def compute_units(self) -> dict | None:
+        """See parse_compute_units(). None if unknown, or if asking would wake a sleeping GPU."""
+        if self.asleep():
+            return None
+        try:
+            node = next(p.name for p in (self.dev / "drm").iterdir() if p.name.startswith("renderD"))
+            return parse_compute_units(query_dev_info(_p("/dev/dri") / node))
+        except (OSError, StopIteration):
+            return None
 
     # ---- capabilities
     @property
@@ -730,7 +793,7 @@ class Gpu:
             "vram_total": read_int(d / "mem_info_vram_total", 0),
             "gtt_used": read_int(d / "mem_info_gtt_used", 0),
             "perf_level": read(d / "power_dpm_force_performance_level"),
-            "pcie": f"{read(d / 'current_link_speed', '?')} x{read(d / 'current_link_width', '?')}",
+            "pcie": self.pcie_link(),
             "throttle": throttle_reasons(throttle),
         }
 

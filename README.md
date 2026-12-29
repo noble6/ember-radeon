@@ -32,7 +32,7 @@ AMD publishes its Linux driver (amdgpu) and Mesa as open source, but the Adrenal
 
 > **FSR 4, FSR 3 (OptiScaler) and Redstone frame generation are experimental.** They depend on fast-moving community Proton builds and DLL swaps, and can crash, flicker or fail to launch in some games. Never use OptiScaler injection in online games with anti-cheat. Everything is per-game, so if a game misbehaves, turn the feature off for that game.
 
-See [docs/FEATURES.md](docs/FEATURES.md) for the full **Adrenalin → Linux feature map**, including what isn't possible yet and why.
+See [docs/FEATURES.md](docs/FEATURES.md) for the full **Adrenalin → Linux feature map**, including what isn't possible yet and why, and [docs/ROADMAP.md](docs/ROADMAP.md) for what is being looked into.
 
 <p align="center">
 <img src="docs/screenshots/record.png" alt="Record and Instant Replay" width="98%">

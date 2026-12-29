@@ -100,6 +100,7 @@ class Backend(QObject):
         self._proc_prev: dict = {}
         self._displays: list = []
         self._caches: dict = {}
+        self._units: dict = {}          # pci slot -> compute unit map (it never changes)
         self._log_fh = None
         self._log_path = ""
         self._playing: list = []
@@ -321,6 +322,16 @@ class Backend(QObject):
         if not self._gpu:
             return {}
         return {**self._gpu.describe(), "caps": self._gpu.capabilities()}
+
+    @Property("QVariant", notify=gpuChanged)
+    def computeUnits(self):
+        """Compute units per shader array, or {} if the driver doesn't say."""
+        if not self._gpu:
+            return {}
+        slot = self._gpu.pci_slot
+        if not self._units.get(slot):
+            self._units[slot] = self._gpu.compute_units()
+        return self._units[slot] or {}
 
     @Property("QVariant", constant=True)
     def gpus(self):
@@ -1382,6 +1393,13 @@ class Backend(QObject):
     def system(self):
         return self._sys
 
+    def _units_line(self) -> str:
+        cu = self.computeUnits
+        if not cu:
+            return "unknown"
+        rows = " ".join(f"{a['engine']}.{a['array']}:" + "".join("1" if u else "0" for u in a["units"]) for a in cu["arrays"])
+        return f"{cu['active']} of {cu['total']} ({rows})"
+
     @Slot(result=str)
     def report(self):
         g = self.gpu
@@ -1389,6 +1407,7 @@ class Backend(QObject):
         lines = [
             f"GPU: {g.get('name')} ({g.get('chip')})", f"Board: {g.get('board')}  Subsystem: {g.get('subsystem')}",
             f"VBIOS: {g.get('vbios')}  VRAM: {g.get('vram_total', 0) / 2**30:.0f} GiB {g.get('vram_vendor') or ''}",
+            f"Compute units: {self._units_line()}",
             f"PCIe: {self._snap.get('pcie')} (max {g.get('pcie_max')})",
             f"OS: {s.get('os')}  Kernel: {s.get('kernel')}  Session: {s.get('session')}",
             f"Mesa: {s.get('mesa')}  Vulkan: {s.get('vk_api')} ({s.get('vk_driver')})  GL: {s.get('gl_version')}",

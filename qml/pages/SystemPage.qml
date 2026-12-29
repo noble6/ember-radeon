@@ -114,7 +114,8 @@ Flickable {
                     id: ly
                     x: 24; y: 24; width: parent.width - 48
                     CardTitle { icon: "game"; text: "Gaming layers"; bottomPadding: 8 }
-                    Feature { label: "Anti-Lag (VK_LAYER_MESA_anti_lag)"; on: !!page.layers.antilag }
+                    Feature { label: "Anti-Lag (VK_LAYER_MESA_anti_lag)"; on: !!page.layers.antilag
+                              note: page.layers.antilag ? "" : "not in your Mesa build" }
                     Feature { label: "Sharpening (vkBasalt)"; on: !!page.layers.vkbasalt; note: page.layers.vkbasalt ? "" : "pacman -S vkbasalt" }
                     Feature { label: "Overlay & FPS cap (MangoHud)"; on: !!page.layers.mangohud; note: page.layers.mangohud ? "" : "pacman -S mangohud" }
                     Feature { label: "FSR 1 (Proton-GE family)"; on: !!page.layers.proton_fsr; note: page.layers.proton_fsr ? "" : "install via ProtonUp-Qt" }
@@ -125,6 +126,50 @@ Flickable {
                               note: page.layers.gpu_screen_recorder ? "" : "optional" }
                     Label { width: parent.width; topPadding: 8; wrapMode: Text.WordWrap; role: "bodyS"; color: Theme.inkVariant
                             text: "Proton versions found: " + ((page.sy.protons || []).join(", ") || "none besides Valve Proton") }
+                }
+            }
+        }
+        Card {
+            id: cuCard
+            readonly property var cu: ember.computeUnits
+            visible: !!cu.total
+            width: parent.width; height: cuc.height + 48
+            Column {
+                id: cuc
+                x: 24; y: 24; width: parent.width - 48
+                spacing: 12
+                Item {
+                    width: parent.width; height: 40
+                    CardTitle { icon: "chip"; text: "Compute units"; anchors.verticalCenter: parent.verticalCenter }
+                    Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; role: "titleM"; emphasized: true
+                            text: (cuCard.cu.active || 0) + " of " + (cuCard.cu.total || 0) + " on" }
+                }
+                Label { width: parent.width; wrapMode: Text.WordWrap; role: "bodyS"; color: Theme.inkVariant
+                        text: cuCard.cu.active < cuCard.cu.total
+                              ? "Your card uses a chip with " + cuCard.cu.total + " compute units; " + (cuCard.cu.total - cuCard.cu.active)
+                                + " are switched off on this model, as AMD sells it. The outlined squares are those. This is normal and not a fault."
+                              : "Every compute unit of this chip is switched on." }
+                Grid {
+                    columns: 2; columnSpacing: 48; rowSpacing: 12
+                    Repeater {
+                        model: cuCard.cu.arrays || []
+                        delegate: Row {
+                            id: arr
+                            required property var modelData
+                            spacing: 6
+                            Label { width: 132; anchors.verticalCenter: parent.verticalCenter; role: "bodyS"; color: Theme.inkVariant
+                                    text: "Engine " + (arr.modelData.engine + 1) + " · Array " + (arr.modelData.array + 1) }
+                            Repeater {
+                                model: arr.modelData.units
+                                delegate: Rectangle {
+                                    required property bool modelData
+                                    width: 28; height: 28; radius: 8
+                                    color: modelData ? Theme.primary : "transparent"
+                                    border.width: modelData ? 0 : 2; border.color: Theme.outline
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
